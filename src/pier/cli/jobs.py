@@ -29,6 +29,7 @@ from pier.models.trial.config import (
 )
 from pier.models.trial.paths import TrialPaths
 from pier.models.trial.result import TrialResult
+from pier.utils.env import resolve_env_vars
 
 jobs_app = Typer(
     no_args_is_help=True, context_settings={"help_option_names": ["-h", "--help"]}
@@ -806,8 +807,19 @@ def resume(
     if not config_path.exists():
         raise ValueError(f"Config file not found: {config_path}")
 
-    if filter_error_types:
-        filter_error_types_set = set(filter_error_types)
+    config = JobConfig.model_validate_json(config_path.read_text())
+    try:
+        resolve_env_vars(config.environment.env)
+        if not config.verifier.disable:
+            resolve_env_vars(config.verifier.env)
+        for agent in config.agents:
+            resolve_env_vars(agent.env)
+    except ValueError as exc:
+        console.print(f"Cannot resume job: {exc}", style="red", markup=False)
+        raise SystemExit(1) from exc
+
+    filter_error_types_set = set(filter_error_types or ())
+    if filter_error_types_set:
         for trial_dir in job_dir.iterdir():
             if not trial_dir.is_dir():
                 continue
@@ -830,8 +842,6 @@ def resume(
                     }: {trial_dir.name}"
                 )
                 shutil.rmtree(trial_dir)
-
-    config = JobConfig.model_validate_json(config_path.read_text())
 
     from pier.environments.factory import EnvironmentFactory
 
