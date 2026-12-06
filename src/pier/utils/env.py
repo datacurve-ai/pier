@@ -2,9 +2,15 @@ import os
 import re
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
-_SENSITIVE_KEY_RE = re.compile(
+_LEGACY_SENSITIVE_KEY_RE = re.compile(
     r"(KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH)", re.IGNORECASE
 )
+_SENSITIVE_KEY_RE = re.compile(
+    r"SECRET|TOKEN|PASSWORD|CREDENTIAL|"
+    r"(?:^|[_-])(?:KEY|APIKEY|ACCESSKEY|PRIVATEKEY|AUTH|AUTHORIZATION)(?:[_-]|$)",
+    re.IGNORECASE,
+)
+_LEGACY_REDACTION = re.compile(r"(?:\*{4}|.{4}\*{4}.{3})", re.DOTALL)
 _TRUE_BOOL_VALUES = frozenset({"true", "1", "yes"})
 _FALSE_BOOL_VALUES = frozenset({"false", "0", "no"})
 
@@ -55,17 +61,21 @@ def redact_sensitive_value(value: str) -> str:
     return value[:4] + "****" + value[-3:]
 
 
+def _is_legacy_redacted_env_value(key: str, value: str) -> bool:
+    return bool(
+        _LEGACY_SENSITIVE_KEY_RE.search(key) and _LEGACY_REDACTION.fullmatch(value)
+    )
+
+
 def templatize_sensitive_env(env: dict[str, str]) -> dict[str, str]:
-    """Serialize sensitive env values for safe persistence and resume."""
-    out: dict[str, str] = {}
-    for key, value in env.items():
-        if is_env_template(value) or not is_sensitive_env_key(key):
-            out[key] = value
-        elif os.environ.get(key) == value:
-            out[key] = f"${{{key}}}"
-        else:
-            out[key] = redact_sensitive_value(value)
-    return out
+    """Persist sensitive environment values as host references."""
+    return {
+        key: f"${{{key}}}"
+        if not is_env_template(value)
+        and (is_sensitive_env_key(key) or _is_legacy_redacted_env_value(key, value))
+        else value
+        for key, value in env.items()
+    }
 
 
 def sanitize_env_assignment(value: str) -> str:
@@ -90,7 +100,8 @@ def resolve_env_vars(env_dict: dict[str, str]) -> dict[str, str]:
 
     Templates like "${VAR_NAME}" are replaced with values from os.environ.
     Use "${VAR_NAME:-default}" to provide a default when the variable is unset.
-    Literal values are passed through unchanged.
+    Redactions from older saved configs require a fresh value from the host.
+    Other literal values are passed through unchanged.
 
     Args:
         env_dict: Dictionary with potentially templated values
@@ -104,6 +115,16 @@ def resolve_env_vars(env_dict: dict[str, str]) -> dict[str, str]:
     resolved = {}
 
     for key, value in env_dict.items():
+        if _is_legacy_redacted_env_value(key, value):
+            supplied = os.environ.get(key)
+            if supplied is None or supplied == value:
+                raise ValueError(
+                    f"Environment variable '{key}' was redacted in the saved config. "
+                    "Set it in the host environment before resuming."
+                )
+            resolved[key] = supplied
+            continue
+
         match = _TEMPLATE_PATTERN.fullmatch(value)
         if match:
             var_name = match.group(1)
@@ -139,7 +160,11 @@ def get_required_host_vars(
     """
     result: list[tuple[str, str | None]] = []
 
-    for value in env_dict.values():
+    for key, value in env_dict.items():
+        if _is_legacy_redacted_env_value(key, value):
+            result.append((key, None))
+            continue
+
         match = _TEMPLATE_PATTERN.fullmatch(value)
         if match:
             var_name = match.group(1)
