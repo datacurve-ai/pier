@@ -149,6 +149,14 @@ def _handle_sigterm(signum, frame):
     raise KeyboardInterrupt
 
 
+def _load_env_file(env_file: Path | None) -> None:
+    if env_file is not None:
+        if not env_file.exists():
+            console.print(f"[red]❌ Env file not found: {env_file}[/red]")
+            raise SystemExit(1)
+        load_dotenv(env_file, override=True)
+
+
 def start(
     config_path: Annotated[
         Path | None,
@@ -581,11 +589,7 @@ def start(
 ):
     from pier.job import Job
 
-    if env_file is not None:
-        if not env_file.exists():
-            console.print(f"[red]❌ Env file not found: {env_file}[/red]")
-            raise SystemExit(1)
-        load_dotenv(env_file, override=True)
+    _load_env_file(env_file)
 
     base_config = None
     if config_path is not None:
@@ -793,6 +797,10 @@ def resume(
             show_default=False,
         ),
     ] = ["CancelledError"],
+    env_file: Annotated[
+        Path | None,
+        Option("--env-file", help="Path to a .env file to load into environment."),
+    ] = None,
 ):
     """Resume an existing job from its job directory."""
     from pier.job import Job
@@ -805,6 +813,8 @@ def resume(
 
     if not config_path.exists():
         raise ValueError(f"Config file not found: {config_path}")
+
+    _load_env_file(env_file)
 
     if filter_error_types:
         filter_error_types_set = set(filter_error_types)
