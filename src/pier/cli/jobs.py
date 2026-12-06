@@ -805,6 +805,8 @@ def resume(
     """Resume an existing job from its job directory."""
     from pier.job import Job
 
+    _load_env_file(env_file)
+
     job_dir = Path(job_path)
     config_path = job_dir / "config.json"
 
@@ -813,8 +815,6 @@ def resume(
 
     if not config_path.exists():
         raise ValueError(f"Config file not found: {config_path}")
-
-    _load_env_file(env_file)
 
     if filter_error_types:
         filter_error_types_set = set(filter_error_types)
