@@ -58,6 +58,21 @@ Trials land under `jobs/<timestamp_or_name>/<trial_id>/`. See `pier run --help`,
 
 For environments without mounted logs, Pier attempts to copy `/logs/verifier/` into the trial's `verifier/` directory even when verification fails or times out. A failed copy is logged without replacing the original execution error.
 
+### Limit test workers in Docker
+
+When Pier applies a Docker CPU limit, it caps CPU time while tools in the
+container can still see the host or VM's CPU count. Test runners that size
+their worker pools from that count can run out of memory on large hosts.
+[Docker CPU limits](https://docs.docker.com/engine/containers/resource_constraints/#cpu)
+
+With `cpus = 2` in `[environment]`, cap worker counts in the test commands
+you control. Use `jest --maxWorkers=2` for Jest or `pytest -n 2` when using
+pytest-xdist. Start with fewer workers if individual tests use a lot of memory.
+[Jest worker options](https://jestjs.io/docs/cli#--maxworkersnumstring) · [pytest-xdist worker options](https://pytest-xdist.readthedocs.io/en/stable/distribution.html)
+
+If you cannot change the test command, use a Docker host or VM with a CPU
+count closer to the task's CPU limit.
+
 ## Agent runtime configuration
 
 Use `agent.model_name` for trial metadata, `agent.env` for runtime env vars, and agent-specific `kwargs` for tool config. Pier's network allowlist also reads URLs out of those configs (Codex `config_toml`, OpenCode `opencode_config`, mini-swe `config_yaml`), so any base URL you set is allowlisted without code changes.
