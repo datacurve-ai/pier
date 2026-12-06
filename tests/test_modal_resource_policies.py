@@ -60,3 +60,30 @@ def test_start_applies_resource_policies_to_modal_requests(
     assert {
         key: request[key] for key in ("cpu", "memory") if key in request
     } == expected
+
+
+@pytest.mark.parametrize(
+    ("gpus", "gpu_types", "expected"),
+    [
+        (0, ["H100"], None),
+        (1, None, "any:1"),
+        (1, ["A10G"], "A10G:1"),
+        (2, ["h100", "H200"], "H100!:2"),
+        (1, ["H100!"], "H100!:1"),
+        (1, ["A100"], "A100-40GB:1"),
+        (2, ["A100-80GB"], "A100-80GB:2"),
+    ],
+)
+def test_modal_gpu_config(gpus, gpu_types, expected, tmp_path):
+    environment = EnvironmentFactory.create_environment_from_config(
+        config=TrialEnvironmentConfig(type="modal"),
+        environment_dir=tmp_path,
+        environment_name="gpu-task",
+        session_id="gpu-trial",
+        trial_paths=TrialPaths(trial_dir=tmp_path / "trial"),
+        task_env_config=TaskEnvironmentConfig(
+            docker_image="python:3.12-slim", gpus=gpus, gpu_types=gpu_types
+        ),
+    )
+
+    assert environment._gpu_config() == expected
