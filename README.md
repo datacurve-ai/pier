@@ -19,7 +19,7 @@ Pier is a fork. We wanted a smaller, more opinionated base to build on. On top o
 
 - **Task format:** Harbor-compatible.
 - **Environments:** `docker`, `modal`. Per-agent install specs and network allowlists are honored on both, so installed agents work under `allow_internet = false`.
-- **Agents:** `nop`, `oracle`, `antigravity-sdk`, `claude-code`, `codex`, `cursor-cli`, `gemini-cli`, `opencode`, `mini-swe-agent`. All emit augmented ATIF v1.7.
+- **Agents:** `nop`, `oracle`, `antigravity-sdk`, `claude-code`, `codex`, `cursor-cli`, `gemini-cli`, `kimi-code`, `opencode`, `mini-swe-agent`. All emit augmented ATIF v1.7.
 - **Datasets:** local Harbor-format task directories via `-p` / `--path`.
 - **CLI:** `pier run`, `pier job`, `pier view`, `pier critique run`, `pier check` / `pier analyze` (vendored from Harbor)
 
@@ -132,6 +132,19 @@ through your env file.
   model_name: cursor/composer-2.5
   env:
     CURSOR_API_KEY: ${CURSOR_API_KEY}
+```
+
+**Kimi Code** installs Moonshot AI's `kimi-code` CLI (`>= 0.29.0`) and runs in headless auto-approve mode with plan-mode tools disabled (`EnterPlanMode`, `ExitPlanMode`). Set `KIMI_BASE_URL` (or `OPENAI_BASE_URL`) to route through any OpenAI-compatible or Kimi-native endpoint; Pier automatically restricts container egress to that endpoint host.
+
+```yaml
+- name: kimi-code
+  model_name: openai/kimi-k3-1-pro
+  env:
+    KIMI_API_KEY: ${KIMI_API_KEY}
+    KIMI_BASE_URL: https://api.moonshot.ai/v1
+  kwargs:
+    provider_type: openai
+    thinking_effort: max
 ```
 
 **OpenCode** uses `opencode_config` to add unknown providers or override known ones. To redirect Google to Respan, override just `options.baseURL`; to add a fully custom provider, use `opencode_config.provider.<name>` with the npm package, options, and models.
