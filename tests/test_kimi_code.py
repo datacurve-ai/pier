@@ -63,7 +63,7 @@ def test_kimi_code_is_registered(tmp_path: Path):
     assert agent.version() == DEFAULT_KIMI_CODE_VERSION
 
 
-def test_kimi_code_install_spec_pins_version_and_uses_official_installer(
+def test_kimi_code_install_spec_verifies_pinned_binary_as_agent(
     tmp_path: Path,
 ):
     agent = KimiCode(
@@ -76,11 +76,59 @@ def test_kimi_code_install_spec_pins_version_and_uses_official_installer(
 
     assert spec.agent_name == "kimi-code"
     assert spec.version == "0.29.0"
-    assert len(spec.steps) == 1
-    assert spec.steps[0].user == "root"
-    assert "https://code.kimi.com/kimi-code/install.sh" in spec.steps[0].run
-    assert "KIMI_VERSION=0.29.0" in spec.steps[0].run
-    assert spec.verification_command == "kimi --version"
+    assert len(spec.steps) == 2
+
+    root_step, agent_step = spec.steps
+    assert root_step.user == "root"
+    assert "install.sh" not in root_step.run
+    assert "https://" not in root_step.run
+
+    assert agent_step.user == "agent"
+    assert "install.sh" not in agent_step.run
+    assert (
+        "https://code.kimi.com/kimi-code/binaries/0.29.0/kimi-code-${TARGET}"
+        in agent_step.run
+    )
+    assert (
+        "44f0aed58655790b78fe8ac1bf44217f3fc0e65977abb7426f9edca943ddc444"
+        in agent_step.run
+    )
+    assert (
+        "6338898f8dd67f9f823fc0054c142cde0a1e2d1d1e2ebcedb343adcb8165394a"
+        in agent_step.run
+    )
+    assert "sha256sum -c -" in agent_step.run
+    assert 'install -m 0755 "$BIN_FILE" "$HOME/.local/bin/kimi"' in agent_step.run
+    assert "Expected kimi-code 0.29.0" in agent_step.run
+    assert (
+        spec.verification_command
+        == 'export PATH="$HOME/.local/bin:$PATH"; kimi --version'
+    )
+
+
+def test_kimi_code_requires_sha256_for_unpinned_versions(tmp_path: Path):
+    with pytest.raises(ValueError, match="No pinned SHA-256 checksums"):
+        KimiCode(logs_dir=tmp_path, model_name="kimi-k3-1-pro", version="9.9.9")
+
+    with pytest.raises(ValueError, match="Invalid SHA-256"):
+        KimiCode(
+            logs_dir=tmp_path,
+            model_name="kimi-k3-1-pro",
+            version="9.9.9",
+            binary_sha256="not-a-digest",
+        )
+
+    custom_digest = "a" * 64
+    agent = KimiCode(
+        logs_dir=tmp_path,
+        model_name="kimi-k3-1-pro",
+        version="9.9.9",
+        binary_sha256={"linux-x64": custom_digest},
+    )
+    agent_step = agent.install_spec().steps[1]
+    assert custom_digest in agent_step.run
+    assert "binaries/9.9.9/kimi-code-${TARGET}" in agent_step.run
+    assert agent.parse_version("kimi-code 0.29.0 (linux-x64)") == "0.29.0"
 
 
 def test_kimi_code_network_allowlist_default_and_custom_url(

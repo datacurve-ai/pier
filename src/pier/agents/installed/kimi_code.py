@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -39,6 +40,21 @@ DEFAULT_KIMI_CODE_VERSION = "0.29.0"
 DEFAULT_MAX_CONTEXT_SIZE = 1_048_576
 DEFAULT_MAX_RETRIES_PER_STEP = 10
 
+_KIMI_BINARY_BASE_URL = "https://code.kimi.com/kimi-code/binaries"
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_VERSION_RE = re.compile(r"^[0-9A-Za-z._+-]+$")
+_SUPPORTED_TARGETS = ("linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64")
+
+# SHA-256 digests from https://code.kimi.com/kimi-code/binaries/0.29.0/manifest.json
+_PINNED_BINARY_SHA256: dict[str, dict[str, str]] = {
+    "0.29.0": {
+        "linux-x64": "44f0aed58655790b78fe8ac1bf44217f3fc0e65977abb7426f9edca943ddc444",
+        "linux-arm64": "6338898f8dd67f9f823fc0054c142cde0a1e2d1d1e2ebcedb343adcb8165394a",
+        "darwin-x64": "afd1c85bb2b7735181ceb06c8370875f63652034a8cb6f3845cc2b09d2ac189c",
+        "darwin-arm64": "5cccf53604f20c5499ea10c3094298f49a1ad59fa90cddd9fd7e0ba44815fdd3",
+    },
+}
+
 
 @dataclass
 class _PendingStep:
@@ -57,11 +73,12 @@ class _PendingStep:
 class KimiCode(BaseInstalledAgent):
     """Pier installed agent for Moonshot AI's Kimi Code CLI (``>= 0.29.0``).
 
-    Installs the pinned ``kimi-code`` single binary into ``/usr/local/bin/kimi``,
-    writes a headless ``config.toml`` inside an isolated ``KIMI_CODE_HOME``
-    directory (with credentials removed on exit), restricts sandbox egress via
-    :meth:`network_allowlist`, and converts session ``wire.jsonl`` logs into
-    augmented ATIF v1.7 trajectories.
+    Downloads the pinned ``kimi-code`` release binary as the agent user,
+    verifies its SHA-256 digest and reported version before installing into
+    ``$HOME/.local/bin/kimi``, writes a headless ``config.toml`` inside an
+    isolated ``KIMI_CODE_HOME`` directory (with credentials removed on exit),
+    restricts sandbox egress via :meth:`network_allowlist`, and converts
+    session ``wire.jsonl`` logs into augmented ATIF v1.7 trajectories.
     """
 
     SUPPORTS_ATIF: bool = True
@@ -72,6 +89,7 @@ class KimiCode(BaseInstalledAgent):
         self,
         *args: Any,
         version: str | None = None,
+        binary_sha256: str | dict[str, str] | None = None,
         provider_type: str | None = None,
         thinking_effort: str | None = None,
         max_context_size: int | None = None,
@@ -79,7 +97,13 @@ class KimiCode(BaseInstalledAgent):
         reasoning_key: str | None = None,
         **kwargs: Any,
     ) -> None:
-        super().__init__(*args, version=version or DEFAULT_KIMI_CODE_VERSION, **kwargs)
+        resolved_version = version or DEFAULT_KIMI_CODE_VERSION
+        if not _VERSION_RE.fullmatch(resolved_version):
+            raise ValueError(f"Invalid kimi-code version: {resolved_version!r}")
+        self._binary_sha256 = self._resolve_binary_checksums(
+            resolved_version, binary_sha256
+        )
+        super().__init__(*args, version=resolved_version, **kwargs)
         self._provider_type = provider_type
         self._thinking_effort = thinking_effort
         self._max_context_size = (
@@ -93,18 +117,60 @@ class KimiCode(BaseInstalledAgent):
         self._reasoning_key = reasoning_key
 
     @staticmethod
+    def _resolve_binary_checksums(
+        version: str, binary_sha256: str | dict[str, str] | None
+    ) -> dict[str, str]:
+        if binary_sha256 is None:
+            pinned = _PINNED_BINARY_SHA256.get(version)
+            if pinned is None:
+                raise ValueError(
+                    f"No pinned SHA-256 checksums for kimi-code {version!r}. "
+                    "Pass binary_sha256='<64-hex-sha256>' or a target->sha256 mapping."
+                )
+            return dict(pinned)
+        if isinstance(binary_sha256, str):
+            digest = binary_sha256.strip().lower()
+            if not _SHA256_RE.fullmatch(digest):
+                raise ValueError(
+                    f"Invalid SHA-256 digest for kimi-code: {binary_sha256!r}"
+                )
+            return {"*": digest}
+        if isinstance(binary_sha256, dict) and binary_sha256:
+            normalized: dict[str, str] = {}
+            for target, raw_digest in binary_sha256.items():
+                if target not in _SUPPORTED_TARGETS:
+                    raise ValueError(
+                        f"Unsupported kimi-code target {target!r}; "
+                        f"expected one of {', '.join(_SUPPORTED_TARGETS)}"
+                    )
+                digest = str(raw_digest).strip().lower()
+                if not _SHA256_RE.fullmatch(digest):
+                    raise ValueError(
+                        f"Invalid SHA-256 digest for target {target!r}: {raw_digest!r}"
+                    )
+                normalized[target] = digest
+            return normalized
+        raise ValueError(
+            "binary_sha256 must be a 64-char hex string or non-empty target->sha256 dict"
+        )
+
+    @staticmethod
     def name() -> str:
         return AgentName.KIMI_CODE.value
 
     def get_version_command(self) -> str | None:
-        return "kimi --version"
+        return 'export PATH="$HOME/.local/bin:$PATH"; kimi --version'
 
     def parse_version(self, stdout: str) -> str:
-        for line in stdout.strip().splitlines():
+        text = stdout.strip()
+        match = re.search(r"(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)", text)
+        if match:
+            return match.group(1)
+        for line in text.splitlines():
             line = line.strip()
             if line:
                 return line
-        return stdout.strip()
+        return text
 
     def _resolve_base_url(self) -> str:
         for key in ("KIMI_BASE_URL", "OPENAI_API_BASE", "OPENAI_BASE_URL"):
@@ -162,14 +228,75 @@ class KimiCode(BaseInstalledAgent):
             "    apt-get update && apt-get install -y --no-install-recommends curl ca-certificates; "
             "  elif command -v apk >/dev/null 2>&1; then "
             "    apk add --no-cache curl ca-certificates bash; "
+            "  elif command -v dnf >/dev/null 2>&1; then "
+            "    dnf install -y curl ca-certificates; "
             "  elif command -v yum >/dev/null 2>&1; then "
             "    yum install -y curl ca-certificates; "
             "  fi; "
-            "fi; "
-            "curl -fsSL https://code.kimi.com/kimi-code/install.sh | "
-            f"KIMI_VERSION={shlex.quote(version)} KIMI_INSTALL_DIR=/usr/local KIMI_NO_MODIFY_PATH=1 bash && "
-            "kimi --version"
+            "fi"
         )
+
+        if "*" in self._binary_sha256:
+            checksum_block = f'EXPECTED_SHA256="{self._binary_sha256["*"]}"'
+        else:
+            case_arms = "\n".join(
+                f'  {target}) EXPECTED_SHA256="{digest}" ;;'
+                for target, digest in sorted(self._binary_sha256.items())
+            )
+            checksum_block = (
+                'case "$TARGET" in\n'
+                f"{case_arms}\n"
+                '  *) echo "No pinned SHA-256 for kimi-code target: $TARGET" >&2; exit 1 ;;\n'
+                "esac"
+            )
+
+        version_regex = re.escape(version)
+        agent_run = f"""
+set -euo pipefail
+case "$(uname -s)" in
+  Linux) OS="linux" ;;
+  Darwin) OS="darwin" ;;
+  *) echo "Unsupported OS: $(uname -s)" >&2; exit 1 ;;
+esac
+case "$(uname -m)" in
+  x86_64|amd64) ARCH="x64" ;;
+  arm64|aarch64) ARCH="arm64" ;;
+  *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+esac
+if [ "$OS" = "linux" ] && {{ [ -f /lib/libc.musl-x86_64.so.1 ] || [ -f /lib/libc.musl-aarch64.so.1 ]; }}; then
+  echo "Alpine/musl Linux is not supported by kimi-code glibc binaries" >&2
+  exit 1
+fi
+TARGET="${{OS}}-${{ARCH}}"
+{checksum_block}
+TMPDIR_KIMI="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR_KIMI"' EXIT
+BIN_URL="{_KIMI_BINARY_BASE_URL}/{version}/kimi-code-${{TARGET}}"
+BIN_FILE="${{TMPDIR_KIMI}}/kimi"
+curl -fsSL "$BIN_URL" -o "$BIN_FILE"
+if command -v sha256sum >/dev/null 2>&1; then
+  printf '%s  %s\\n' "$EXPECTED_SHA256" "$BIN_FILE" | sha256sum -c -
+elif command -v shasum >/dev/null 2>&1; then
+  printf '%s  %s\\n' "$EXPECTED_SHA256" "$BIN_FILE" | shasum -a 256 -c -
+else
+  echo "sha256sum or shasum is required to verify kimi-code" >&2
+  exit 1
+fi
+chmod 0755 "$BIN_FILE"
+ACTUAL_VERSION="$("$BIN_FILE" --version)"
+printf '%s\\n' "$ACTUAL_VERSION"
+printf '%s\\n' "$ACTUAL_VERSION" | grep -Eq {shlex.quote(f"(^|[^0-9]){version_regex}([^0-9]|$)")} || {{
+  echo "Expected kimi-code {version}, got: $ACTUAL_VERSION" >&2
+  exit 1
+}}
+mkdir -p "$HOME/.local/bin"
+install -m 0755 "$BIN_FILE" "$HOME/.local/bin/kimi"
+touch "$HOME/.bashrc"
+grep -Fq 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.bashrc" || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
+export PATH="$HOME/.local/bin:$PATH"
+kimi --version
+""".strip()
+
         return AgentInstallSpec(
             agent_name=self.name(),
             version=version,
@@ -178,6 +305,10 @@ class KimiCode(BaseInstalledAgent):
                     user="root",
                     env={"DEBIAN_FRONTEND": "noninteractive"},
                     run=root_run,
+                ),
+                InstallStep(
+                    user="agent",
+                    run=agent_run,
                 ),
             ],
             verification_command=self.get_version_command(),
@@ -276,6 +407,7 @@ class KimiCode(BaseInstalledAgent):
 
         escaped_instruction = shlex.quote(instruction)
         run_cmd = (
+            'export PATH="$HOME/.local/bin:$PATH"; '
             f"kimi -m {shlex.quote(model_alias)} "
             f"-p {escaped_instruction} "
             "--output-format stream-json "
