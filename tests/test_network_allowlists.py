@@ -2,6 +2,7 @@ from pathlib import Path
 
 from pier.agents.installed.codex import Codex
 from pier.agents.installed.gemini_cli import GeminiCli
+from pier.agents.installed.kimi_code import KimiCode
 from pier.agents.installed.mini_swe_agent import MiniSweAgent
 from pier.agents.installed.opencode import OpenCode
 
@@ -104,3 +105,13 @@ model:
     )
 
     assert {"api.openai.com", "gateway.example.com"} <= domains(agent)
+
+
+def test_kimi_code_reports_custom_base_url(tmp_path: Path):
+    agent = KimiCode(
+        logs_dir=tmp_path,
+        model_name="openai/kimi-k3-1-pro",
+        extra_env={"KIMI_BASE_URL": "https://gateway.example.com/v1"},
+    )
+
+    assert domains(agent) == {"gateway.example.com"}
