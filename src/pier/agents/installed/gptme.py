@@ -156,13 +156,19 @@ def _split_reasoning(content: str) -> tuple[str | None, str]:
 def _step_metrics(metadata: dict[str, Any]) -> Metrics | None:
     usage = metadata.get("usage") or {}
     values: dict[str, Any] = {}
-    for source, target in (
-        ("input_tokens", "prompt_tokens"),
-        ("output_tokens", "completion_tokens"),
-        ("cache_read_tokens", "cached_tokens"),
-    ):
-        if isinstance(usage.get(source), int):
-            values[target] = usage[source]
+    # gptme counts cached input apart from input_tokens; ATIF's prompt_tokens is
+    # the total, with cached_tokens as the part that was a cache hit.
+    prompt = [
+        usage[key]
+        for key in ("input_tokens", "cache_read_tokens", "cache_creation_tokens")
+        if isinstance(usage.get(key), int)
+    ]
+    if prompt:
+        values["prompt_tokens"] = sum(prompt)
+    if isinstance(usage.get("output_tokens"), int):
+        values["completion_tokens"] = usage["output_tokens"]
+    if isinstance(usage.get("cache_read_tokens"), int):
+        values["cached_tokens"] = usage["cache_read_tokens"]
     if isinstance(metadata.get("cost"), (int, float)):
         values["cost_usd"] = float(metadata["cost"])
     return Metrics(**values) if values else None

@@ -76,6 +76,7 @@ def test_convert_messages_keeps_usage_and_cost():
                     "input_tokens": 10,
                     "output_tokens": 4,
                     "cache_read_tokens": 3,
+                    "cache_creation_tokens": 2,
                 },
                 "cost": 0.001,
             },
@@ -86,10 +87,11 @@ def test_convert_messages_keeps_usage_and_cost():
     step = trajectory.steps[1]
 
     assert step.metrics is not None
-    assert (step.metrics.prompt_tokens, step.metrics.completion_tokens) == (10, 4)
+    # ATIF's prompt_tokens includes cached input: 10 + 3 + 2.
+    assert (step.metrics.prompt_tokens, step.metrics.completion_tokens) == (15, 4)
     assert step.metrics.cached_tokens == 3
     assert trajectory.final_metrics is not None
-    assert trajectory.final_metrics.total_prompt_tokens == 10
+    assert trajectory.final_metrics.total_prompt_tokens == 15
     assert trajectory.final_metrics.total_cost_usd == pytest.approx(0.001)
 
 
