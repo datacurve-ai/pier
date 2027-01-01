@@ -755,6 +755,23 @@ mini-swe-agent --help
         if self._model_class != "auto":
             return self._model_class
         if self.model_name and self.model_name.startswith("openai/"):
+            # Match LiteLLM's base precedence. Choose the protocol before the
+            # first request so a missing Responses route never triggers a replay.
+            base = (
+                self._model_kwargs.get("base_url", self._model_kwargs.get("api_base"))
+                or self._get_env("OPENAI_BASE_URL")
+                or self._get_env("OPENAI_API_BASE")
+            )
+            if (
+                isinstance(base, str)
+                and base
+                and base.rstrip("/").lower()
+                not in {
+                    "https://api.openai.com",
+                    "https://api.openai.com/v1",
+                }
+            ):
+                return "litellm"
             return "litellm_response"
         if self.model_name and self.model_name.startswith("openrouter/"):
             return "openrouter"
