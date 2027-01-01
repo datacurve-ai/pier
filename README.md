@@ -136,7 +136,11 @@ through your env file.
 
 **OpenCode** uses `opencode_config` to add unknown providers or override known ones. To redirect Google to Respan, override just `options.baseURL`; to add a fully custom provider, use `opencode_config.provider.<name>` with the npm package, options, and models.
 
-**mini-swe-agent** picks a native adapter from the model-name prefix: `openai/...` → `litellm_response` (OpenAI Responses end-to-end), `openrouter/...` → `openrouter` (BYOK costs from `cost_details.upstream_inference_cost`), everything else → LiteLLM auto.
+**mini-swe-agent** picks an adapter from the model and endpoint: `openai/...` on the default OpenAI API → `litellm_response` (Responses), `openai/...` on a custom base → `litellm` (Chat Completions), `openrouter/...` → `openrouter` (BYOK costs from `cost_details.upstream_inference_cost`), everything else → LiteLLM auto.
+
+For a Chat Completions gateway, set `OPENAI_API_BASE` to the API root (for example, `https://gateway.example/v1`) and use `openai/<model-id>`. Set only one base variable. If both are present, `OPENAI_BASE_URL` takes precedence. Use a key issued for that endpoint.
+
+If your custom server expects `/responses`, keep its previous behavior with `--agent-kwarg model_class=litellm_response`. For a 404 on `/responses` from a chat-only server, force `--agent-kwarg model_class=litellm`. Pier selects the adapter before sending the task and does not resend it to probe another protocol.
 
 ATIF conversion retains responses rejected by the agent's format validation as agent steps, with their raw content, reasoning, usage, and validation feedback. These responses remain counted once in the token totals.
 

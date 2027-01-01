@@ -28,7 +28,9 @@ def test_mini_swe_cost_limit_zero_is_config_override(tmp_path: Path):
     assert "--cost-limit" not in agent.build_cli_flags()
 
 
-def test_mini_swe_openai_uses_responses_model_class(tmp_path: Path):
+def test_mini_swe_openai_uses_responses_model_class(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
     agent = MiniSweAgent(
         logs_dir=tmp_path,
         model_name="openai/gpt-5.5",
@@ -39,6 +41,79 @@ def test_mini_swe_openai_uses_responses_model_class(tmp_path: Path):
 
     assert "-c model.model_class=litellm_response" in config_flags
     assert "-c model.model_kwargs.reasoning_effort=xhigh" in config_flags
+
+
+@pytest.mark.parametrize("variable", ["OPENAI_API_BASE", "OPENAI_BASE_URL"])
+@pytest.mark.parametrize(
+    ("endpoint", "expected"),
+    [
+        ("", "litellm_response"),
+        ("https://api.openai.com/v1/", "litellm_response"),
+        ("http://127.0.0.1:1234/v1", "litellm"),
+        ("https://gateway.example/team/v1/", "litellm"),
+    ],
+)
+def test_mini_swe_openai_endpoint_selects_adapter(
+    tmp_path: Path, monkeypatch, variable: str, endpoint: str, expected: str
+):
+    monkeypatch.delenv("OPENAI_API_BASE", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv(variable, endpoint)
+    agent = MiniSweAgent(logs_dir=tmp_path, model_name="openai/team/chat")
+
+    assert f"-c model.model_class={expected} " in agent._build_config_flags()
+    assert agent._run_model_name == "openai/team/chat"
+
+
+@pytest.mark.parametrize("override", ["litellm_response", "litellm", None])
+def test_mini_swe_custom_base_respects_explicit_adapter(tmp_path: Path, override):
+    agent = MiniSweAgent(
+        logs_dir=tmp_path,
+        model_name="openai/custom",
+        extra_env={"OPENAI_API_BASE": "https://gateway.example/v1"},
+        model_class=override,
+    )
+
+    assert agent._model_class_override == override
+
+
+def test_mini_swe_trial_base_takes_precedence(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENAI_API_BASE", "https://api.openai.com/v1")
+    agent = MiniSweAgent(
+        logs_dir=tmp_path,
+        model_name="openai/team/chat",
+        extra_env={"OPENAI_API_BASE": "https://gateway.example/v1"},
+    )
+    assert agent._model_class_override == "litellm"
+
+
+def test_mini_swe_base_precedence(tmp_path: Path):
+    env = {
+        "OPENAI_BASE_URL": "https://api.openai.com/v1",
+        "OPENAI_API_BASE": "https://gateway.example/v1",
+    }
+    agent = MiniSweAgent(logs_dir=tmp_path, model_name="openai/demo", extra_env=env)
+    assert agent._model_class_override == "litellm_response"
+
+    agent = MiniSweAgent(
+        logs_dir=tmp_path,
+        model_name="openai/demo",
+        extra_env=env,
+        model_kwargs={"api_base": "https://gateway.example/v1"},
+    )
+    assert agent._model_class_override == "litellm"
+
+    agent = MiniSweAgent(
+        logs_dir=tmp_path,
+        model_name="openai/demo",
+        extra_env=env,
+        model_kwargs={
+            "api_base": "https://api.openai.com/v1",
+            "base_url": "https://gateway.example/v1",
+        },
+    )
+    assert agent._model_class_override == "litellm"
 
 
 def test_mini_swe_model_class_can_be_overridden(tmp_path: Path):
@@ -65,6 +140,7 @@ def test_mini_swe_openrouter_uses_native_model_class(tmp_path: Path):
     agent = MiniSweAgent(
         logs_dir=tmp_path,
         model_name="openrouter/minimax/minimax-m2.7",
+        extra_env={"OPENAI_API_BASE": "https://gateway.example/v1"},
     )
 
     assert agent._run_model_name == "minimax/minimax-m2.7"
